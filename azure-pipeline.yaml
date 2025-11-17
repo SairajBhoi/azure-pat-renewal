@@ -1,0 +1,59 @@
+trigger:
+- none
+
+pool:
+  vmImage: windows-latest
+
+steps:
+- task: PowerShell@2
+  inputs:
+    targetType: 'inline'
+    script: |
+      # Install required Azure module
+      Install-Module Az.Accounts -Force -Scope CurrentUser
+
+      # Login to Azure AD using pipeline-provided credentials
+      $username = $env:USER_NAME
+      $password = ConvertTo-SecureString -String $env:USER_PASSWORD -AsPlainText -Force
+      $credential = New-Object System.Management.Automation.PSCredential($username, $password)
+      $orgnization = ${env:ORGANIZATION}
+
+      Connect-AzAccount -Credential $credential -TenantId $env:TENANT_ID
+
+      # Get Azure AD access token
+      $adToken = Get-AzAccessToken
+
+      # Prepare Authorization header for Azure DevOps PAT API
+      $Headers = @{
+          "Content-Type" = "application/json"
+          "Authorization" = "Bearer $($adToken.Token)"
+      }
+
+      # GET all PATs for this user
+      $Url = "https://vssps.dev.azure.com/<YOUR ORGANIZATION>/_apis/tokens/pats?api-version=7.1-preview.1"
+      $tokens = Invoke-RestMethod -Uri $Url -Headers $Headers -Method GET
+
+      foreach ($token in $tokens.patTokens) {
+
+          # Prepare updated token body
+          $body = @{
+              allOrgs        = $token.allOrgs
+              authorizationId = $token.authorizationId
+              displayName     = $token.displayName
+              scope           = $token.scope     # Correct scope
+              validTo         = (Get-Date).AddDays(60).ToString("yyyy-MM-ddTHH:mm:ssZ")
+          }
+
+          # Update (renew) PAT
+          $renewedPat = Invoke-RestMethod `
+              -Uri $Url `
+              -Headers $Headers `
+              -Method PUT `
+              -Body (ConvertTo-Json $body)
+
+          Write-Output "Renewed PAT: $($renewedPat.patToken.displayName) — New Expiry: $($renewedPat.patToken.validTo)"
+      }
+  env:
+    USER_PASSWORD: $(sa_password)
+    USER_NAME: $(sa_username)
+    TENANT_ID: $(tenantid)
